@@ -1,0 +1,72 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: tasktracker-db
+    environment:
+      # Credentials come from the environment / an untracked .env file, with
+      # dev-only defaults so a clean checkout still boots. See .env.example.
+      POSTGRES_USER: ${POSTGRES_USER:-tasktracker}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tasktracker}
+      POSTGRES_DB: ${POSTGRES_DB:-tasktracker}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tasktracker} -d ${POSTGRES_DB:-tasktracker}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    # No host port published: the database is only reachable from the
+    # application tier, keeping persistence isolated from the outside world.
+    expose:
+      - "5432"
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Containerfile
+    container_name: tasktracker-api
+    environment:
+      # All secrets/config come from the environment (or an untracked .env),
+      # with dev-only defaults. No real credentials live in source control.
+      DATABASE_URL: postgres://${POSTGRES_USER:-tasktracker}:${POSTGRES_PASSWORD:-tasktracker}@db:5432/${POSTGRES_DB:-tasktracker}
+      PORT: "3000"
+      # Session signing. Override with a strong secret in production.
+      JWT_SECRET: ${JWT_SECRET:-dev-insecure-change-me}
+      JWT_TTL: ${JWT_TTL:-7d}
+      # Base URL used to build verification links (points at the web tier).
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:8080}
+      # Email verification token lifetime (hours).
+      TOKEN_TTL_HOURS: ${TOKEN_TTL_HOURS:-24}
+      # SMTP relay for verification emails. Defaults target relay1.dataart.com.
+      # The verification link is also always written to the api container logs,
+      # so the flow is testable even when the relay is unreachable.
+      SMTP_HOST: ${SMTP_HOST:-relay1.dataart.com}
+      SMTP_PORT: ${SMTP_PORT:-25}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      # SMTP_USER / SMTP_PASS: set these only if the relay requires auth.
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      MAIL_FROM: ${MAIL_FROM:-no-reply@dataart.com}
+    depends_on:
+      db:
+        condition: service_healthy
+    expose:
+      - "3000"
+    healthcheck:
+      test: ["CMD", "node", "healthcheck.js"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Containerfile
+    container_name: tasktracker-web
+    depends_on:
+      - api
+    ports:
+      - "8080:80"
+
+volumes:
+  db-data:
